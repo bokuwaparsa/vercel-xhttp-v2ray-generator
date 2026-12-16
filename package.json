@@ -1,0 +1,16 @@
+{
+  "name": "vercel-xhttp-v2ray-generator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Vercel Edge XHTTP relay (VLESS + XHTTP + TLS) with a Firefox Account authenticated V2Ray client config generator",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "node test/local-server.mjs",
+    "test": "node test/run-tests.mjs",
+    "test:fxa": "node test/fxa-live-test.mjs"
+  }
+}
