@@ -280,10 +280,11 @@ await test('missing XRAY_BACKEND_URL → 500 with a clear error', async () => {
   assert.strictEqual((await res.json()).error.includes('XRAY_BACKEND_URL'), true);
 });
 
-await test('backend URL with path: backend path wins, incoming query preserved, headers forwarded', async () => {
+await test('backend URL with path: XHTTP session sub-paths preserved, headers forwarded', async () => {
+  // XHTTP request shape: GET/POST {client-path}/{session} and POST {client-path}/{session}/{seq}
   process.env.XRAY_BACKEND_URL = `http://127.0.0.1:${backendPort}/secret-path`;
   backendHits.length = 0;
-  const res = await relay('/other-path?session=abc123&padding=16', {
+  const res = await relay('/your-secret-path/24794bae-63ea-4f45-be30-0fdbf4794a86/0?session=abc123&padding=16', {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream', 'x-custom': 'yes', 'x-vercel-ip-country': 'IR', 'x-real-ip': '203.0.113.9' },
     body: 'relay-me',
@@ -293,13 +294,46 @@ await test('backend URL with path: backend path wins, incoming query preserved, 
   assert.strictEqual(backendHits.length, 1);
   const hit = backendHits[0];
   assert.strictEqual(hit.method, 'POST');
-  assert.strictEqual(hit.url, '/secret-path?session=abc123&padding=16'); // path replaced, query kept
+  // client path /your-secret-path → backend path /secret-path, session sub-path kept
+  assert.strictEqual(hit.url, '/secret-path/24794bae-63ea-4f45-be30-0fdbf4794a86/0?session=abc123&padding=16');
   assert.strictEqual(hit.body, 'relay-me');
   assert.strictEqual(hit.headers['x-custom'], 'yes');
   assert.strictEqual(hit.headers['x-forwarded-for'], '203.0.113.9'); // collapsed from x-real-ip
   assert.strictEqual(hit.headers['x-vercel-ip-country'], undefined); // x-vercel-* stripped
   assert.strictEqual(hit.headers['x-forwarded-host'], undefined);
   assert.strictEqual(hit.headers['host'], `127.0.0.1:${backendPort}`); // not the Vercel host
+});
+
+await test('backend path == client path (the standard setup): paths pass through unchanged', async () => {
+  process.env.XRAY_BACKEND_URL = `http://127.0.0.1:${backendPort}/your-secret-path`;
+  backendHits.length = 0;
+  await relay('/your-secret-path?session=probe');
+  await relay('/your-secret-path/24794bae-63ea-4f45-be30-0fdbf4794a86', { method: 'POST', body: 'x' });
+  await relay('/your-secret-path/24794bae-63ea-4f45-be30-0fdbf4794a86/7', { method: 'POST', body: 'y' });
+  assert.deepStrictEqual(
+    backendHits.map((h) => h.url),
+    [
+      '/your-secret-path?session=probe',
+      '/your-secret-path/24794bae-63ea-4f45-be30-0fdbf4794a86',
+      '/your-secret-path/24794bae-63ea-4f45-be30-0fdbf4794a86/7',
+    ]
+  );
+});
+
+await test('custom client path (XHTTP_SECRET_PATH) is remapped onto the backend path', async () => {
+  process.env.XRAY_BACKEND_URL = `http://127.0.0.1:${backendPort}/secret-path`;
+  process.env.XHTTP_SECRET_PATH = '/relay';
+  backendHits.length = 0;
+  await relay('/relay/aaa-bbbb?session=1');
+  assert.strictEqual(backendHits[0].url, '/secret-path/aaa-bbbb?session=1');
+  delete process.env.XHTTP_SECRET_PATH;
+});
+
+await test('unknown path keeps the backend path prefix (404 on the backend)', async () => {
+  process.env.XRAY_BACKEND_URL = `http://127.0.0.1:${backendPort}/secret-path`;
+  backendHits.length = 0;
+  await relay('/other-path?session=abc123&padding=16', { method: 'POST', body: 'relay-me' });
+  assert.strictEqual(backendHits[0].url, '/secret-path/other-path?session=abc123&padding=16');
 });
 
 await test('origin-only backend URL: incoming path passes through', async () => {
@@ -346,12 +380,13 @@ await test('backend unreachable → 502 Bad Gateway', async () => {
 });
 
 await test('root with Accept: text/html → info page, not relayed', async () => {
-  process.env.XRAY_BACKEND_URL = `http://127.0.0.1:${backendPort}/secret-path`;
+  delete process.env.XRAY_BACKEND_URL; // the page must work without a backend configured
   backendHits.length = 0;
   const res = await relay('/', { headers: { accept: 'text/html,application/xhtml+xml' } });
   assert.strictEqual(res.status, 200);
   assert.ok((await res.text()).includes('Vercel XHTTP Relay'));
   assert.strictEqual(backendHits.length, 0);
+  process.env.XRAY_BACKEND_URL = `http://127.0.0.1:${backendPort}/secret-path`;
 });
 
 dummyBackend.close();

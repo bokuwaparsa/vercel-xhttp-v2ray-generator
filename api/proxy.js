@@ -7,9 +7,13 @@
 // Set XRAY_BACKEND_URL to either
 //   the full inbound URL:  https://xray.yourdomain.com:443/your-secret-path   (recommended)
 //   or the origin only:    https://xray.yourdomain.com:443
-// With a full URL the backend path always wins (recommended: then the path in
-// the client config and in the backend inbound may freely differ). With an
-// origin-only URL the incoming path is passed through unchanged.
+//
+// XHTTP carries the session id and packet sequence in SUB-PATHS after the
+// configured path (GET {path}/{session} for the download stream, POST
+// {path}/{session}/{seq} for upload packets). The relay therefore maps the
+// incoming path onto the backend path while preserving that remainder, so
+// the client path and the backend inbound path may differ — keep them in
+// sync with XHTTP_SECRET_PATH (the client path) when they do.
 //
 // vercel.json rewrites every non-/api path to this function, so the client
 // connects to https://<your-project>.vercel.app/your-secret-path.
@@ -33,6 +37,23 @@ const STRIP_REQUEST_HEADERS = new Set([
   'x-forwarded-port',
   'x-real-ip',
 ]);
+
+// normalizeBasePath — '/your-secret-path' (leading slash, no trailing slash)
+function normalizeBasePath(p) {
+  let s = String(p || '').trim();
+  if (!s) return '/';
+  if (!s.startsWith('/')) s = '/' + s;
+  return s.replace(/\/+$/, '') || '/';
+}
+
+// stripPathPrefix — returns the remainder of `path` after the `base` prefix,
+// '' on an exact match, or null when `path` is not under `base`.
+function stripPathPrefix(path, base) {
+  if (!base || base === '/') return null;
+  if (path === base) return '';
+  if (path.startsWith(base + '/')) return path.slice(base.length);
+  return null;
+}
 
 function json(status, payload) {
   return new Response(JSON.stringify(payload, null, 2), {
@@ -73,6 +94,15 @@ function buildForwardHeaders(source) {
 }
 
 export default async function handler(request) {
+  const incoming = new URL(request.url);
+
+  // A browser hitting the deployment root gets a short status page; the XHTTP
+  // client never sends "Accept: text/html". This runs before the backend
+  // configuration check so the page works even before XRAY_BACKEND_URL is set.
+  if (incoming.pathname === '/' && (request.headers.get('accept') || '').includes('text/html')) {
+    return infoPage();
+  }
+
   const BACKEND = process.env.XRAY_BACKEND_URL;
   if (!BACKEND) {
     return json(500, { error: 'Misconfigured: XRAY_BACKEND_URL is not set. Add it in Vercel → Settings → Environment Variables and redeploy.' });
@@ -85,21 +115,25 @@ export default async function handler(request) {
     return json(500, { error: 'Misconfigured: XRAY_BACKEND_URL is not a valid URL' });
   }
 
-  const incoming = new URL(request.url);
-
-  // A browser hitting the deployment root gets a short status page; the XHTTP
-  // client never sends "Accept: text/html".
-  if (incoming.pathname === '/' && (request.headers.get('accept') || '').includes('text/html')) {
-    return infoPage();
-  }
-
   // XHTTP carries the session/padding parameters in the query string, so the
-  // incoming query is always preserved. If XRAY_BACKEND_URL includes a path,
-  // that path wins over the incoming one (see the header comment).
+  // incoming query is always preserved. The path is mapped so the XHTTP
+  // session sub-paths ({path}/{session}, {path}/{session}/{seq}) survive:
+  //   - origin-only backend: pass the incoming path through unchanged
+  //   - backend with a path:  the client path (XHTTP_SECRET_PATH) or, if the
+  //     incoming path already matches it, the backend path is replaced with
+  //     the backend's, keeping the session sub-path
   const backendHasPath = backend.pathname && backend.pathname !== '/';
   backend.search = incoming.search;
   if (!backendHasPath) {
     backend.pathname = incoming.pathname;
+  } else {
+    const backendPath = normalizeBasePath(backend.pathname);
+    const clientPath = normalizeBasePath(process.env.XHTTP_SECRET_PATH || '/your-secret-path');
+    const rest =
+      stripPathPrefix(incoming.pathname, clientPath) ??
+      stripPathPrefix(incoming.pathname, backendPath);
+    // Unknown paths still keep the backend path prefix; the backend 404s them.
+    backend.pathname = rest === null ? backendPath + incoming.pathname : backendPath + rest;
   }
 
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD';

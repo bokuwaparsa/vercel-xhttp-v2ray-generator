@@ -1,0 +1,26 @@
+# render.yaml — Blueprint for the free Xray XHTTP backend (no VPS needed).
+#
+# Deploy: dashboard.render.com → New + → Blueprint → select this repository.
+# Render will ask for XRAY_UUID — generate a UUID first at
+# https://www.uuidgenerator.net (version 4), because the same UUID must be set
+# as XRAY_UUID on the Vercel project and is the UUID in the client config.
+#
+# After the deploy finishes, the backend URL is:
+#   https://xray-xhttp-backend.onrender.com/<XRAY_SECRET_PATH>
+# Set that as XRAY_BACKEND_URL on the Vercel project and redeploy it.
+#
+# Free-plan notes: the service sleeps after 15 minutes without traffic and
+# takes about a minute to wake; keep it warm with a free uptime pinger
+# (UptimeRobot / cron-job.org) hitting the URL every 10 minutes.
+
+services:
+  - type: web
+    name: xray-xhttp-backend
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    plan: free
+    envVars:
+      - key: XRAY_UUID
+        sync: false
+      - key: XRAY_SECRET_PATH
+        value: /your-secret-path
